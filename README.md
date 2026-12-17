@@ -70,9 +70,9 @@ RTLY runs only on these sites. It does nothing anywhere else.
 | DeepSeek | chat.deepseek.com | |
 | Qwen | qwen.ai, chat.qwen.ai | |
 | Bing | bing.com | Runs on all of bing.com, not only the chat. |
-| Mistral | mistral.ai, chat.mistral.ai | Runs on the whole host. |
+| Mistral | chat.mistral.ai | |
 | Hugging Face | huggingface.co/chat | Only the `/chat` section. |
-| Cohere | cohere.com, coral.cohere.com | Runs on the whole host. |
+| Cohere | dashboard.cohere.com, coral.cohere.com | |
 
 Sites change their page markup without notice. When that happens RTLY can stop working on that site until its selectors are updated. If a site looks wrong, please [report it](https://github.com/ehsanenaloo/RTLY/issues/new?template=broken_site.yml).
 
@@ -152,7 +152,7 @@ No. The RTLY font is applied only to elements whose text contains Arabic-script 
 <details>
 <summary><b>How do I turn it off for one site?</b></summary>
 
-Use the switch in the popup, the right-click menu item **RTLY: Enable/disable for this site**, or `Alt+Shift+R`. Turning a site on or off reloads that site's open tabs.
+Use the switch in the popup, the right-click menu item **RTLY: Enable/disable for this site**, or `Alt+Shift+R`. Turning a site off applies at once. Turning it on reloads that site's open tabs.
 </details>
 
 <details>

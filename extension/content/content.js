@@ -287,14 +287,19 @@ const skipFontCache = new WeakMap();
 // text of every processed element (a long thread would otherwise keep a second copy
 // of every message in the DOM). The length makes a hash collision on a changed text
 // practically impossible. Written AND compared through this one function.
+let lastFpText = null;
+let lastFpValue = "";
 function fp(text) {
   const s = text || "";
+  if (s === lastFpText) return lastFpValue; // the same element is checked twice in one pass
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
-  return s.length + "." + (h >>> 0).toString(36);
+  lastFpText = s;
+  lastFpValue = s.length + "." + (h >>> 0).toString(36);
+  return lastFpValue;
 }
 
 // Cache buster — bumped on settings change or SPA navigation so cached results
@@ -367,7 +372,7 @@ function loadSettings() {
         if (!chrome.runtime?.lastError && r) {
           if (r.mixedDirection === "persian") SETTINGS.mixedDirection = "persian";
           SETTINGS.font = pickFont(r.font);
-          if (r.fontScale !== undefined) SETTINGS.fontScale = Number(r.fontScale) || 100;
+          if (r.fontScale !== undefined) SETTINGS.fontScale = clampFontScale(r.fontScale);
           if (r.siteModes && typeof r.siteModes === "object") SETTINGS.siteModes = r.siteModes;
         }
         applyGlobalFontScale();
@@ -404,6 +409,10 @@ function restoreRootFontSize(root) {
   scaleOwnsFontSize = false;
   root.style.removeProperty("font-size");
   if (prevRootFontSize.value) root.style.setProperty("font-size", prevRootFontSize.value, prevRootFontSize.priority);
+}
+
+function clampFontScale(value) {
+  return Math.min(120, Math.max(85, Number(value) || 100)); // the range of the settings controls
 }
 
 function applyGlobalFontScale() {
@@ -854,7 +863,7 @@ function computeIsInSidebarOrMenu(el) {
   if (siteKey === "claude.ai") {
     const row = el.closest && el.closest("li, a");
     if (row) {
-      const rowText = (row.innerText || row.textContent || "").trim();
+      const rowText = (row.textContent || "").trim();
       if (rowText && AR_FA_WORD.test(rowText)) {
         // Compute Persian dominance the same way detectDirection does —
         // mixed-mostly-Persian counts as Persian for sidebar titles too.
@@ -874,7 +883,7 @@ function computeIsInSidebarOrMenu(el) {
   if (siteKey === "perplexity.ai" && el.closest && el.closest("[class*='group/sidebar']")) {
     const item = el.closest("a, button");
     if (!item) return true; // container blocks should never drive direction
-    const itemText = (item.innerText || item.textContent || "").trim();
+    const itemText = (item.textContent || "").trim();
     if (!itemText) return true;
     return !AR_FA_WORD.test(itemText); // English menu => skip direction, Persian history => allow
   }
@@ -926,7 +935,7 @@ function computeShouldSkipFont(el) {
     if (tag === "BUTTON" || tag === "A") {
       const kids = Array.from(el.children || []);
       if (kids.length && kids.every((k) => isIcon(k) || k.querySelector?.("svg, img"))) {
-        const txt = (el.innerText || el.textContent || "").trim();
+        const txt = (el.textContent || "").trim();
         if (!txt) return true; // icon-only button, no label
       }
     }
@@ -1225,7 +1234,11 @@ function applyListItemFont(li) {
   const mode = getEffectiveMode();
   if (mode !== "full" && mode !== "font_only") return;
   let own = "";
-  for (let n = li.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) own += n.nodeValue;
+  // Text of the item itself and of <bdi> parts (ChatGPT): no pass styles those on their own.
+  for (let n = li.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 3) own += n.nodeValue;
+    else if (n.tagName === "BDI") own += n.textContent;
+  }
   if (shouldSkipFont(li)) return;
   if (AR_FA_WORD.test(own)) setOwnedStyle(li, "font-family", FONT_STACK);
   else if (/[A-Za-z]/.test(own) && /[0-9]/.test(own) && inheritsInlineFont(li)) setOwnedStyle(li, "font-family", FONT_STACK_LTR);
@@ -1427,10 +1440,13 @@ function isEndAlignedFlexRow(el) {
     (cs.flexDirection === "row") && /^(flex-end|end|right)$/.test(cs.justifyContent);
 }
 
+const LIST_TAGS = /^(LI|UL|OL)$/; // a list direction is set without the dir attribute
+
 function applyDirectionAndFont(el) {
   try {
     if (!el || !el.nodeType || el.nodeType !== 1) return;
     if (rtlyStopped) return; // site was switched off live: never write again
+    if (el.tagName === "INPUT" && el.type === "password") return;
     // Code editors (CodeMirror, Monaco) draw code lines themselves; their lines stay left-to-right.
     if (el.closest && el.closest(CODE_EDITOR_SELECTOR)) {
       if (el.dataset && (el.dataset.rtlyDir !== undefined || el.dataset.rtlyProcessed !== undefined)) releaseWrapper(el);
@@ -1486,12 +1502,10 @@ function applyDirectionAndFont(el) {
     // not short-circuit here and keep their existing behavior. reapplyRTLY()
     // strips rtlyTc, so a mode change still forces a full reprocess.
     //
-    // Gemini is exempt: its optimized path intentionally re-applies styles
-    // every pass (the site strips inline styles), and it is already bounded
-    // by per-pass caps + requestIdleCallback, so it can't hang.
-    if (siteKey !== "gemini.google.com" &&
-        el.dataset && el.dataset.rtlyProcessed === "1" &&
+    // Gemini re-renders in place and can drop the dir attribute without changing the text.
+    if (el.dataset && el.dataset.rtlyProcessed === "1" &&
         el.dataset.rtlyTc !== undefined &&
+        (siteKey !== "gemini.google.com" || el.dataset.rtlyDir === undefined || el.hasAttribute("dir") || LIST_TAGS.test(el.tagName)) &&
         fp(el.textContent) === el.dataset.rtlyTc) {
       return;
     }
@@ -1514,10 +1528,11 @@ function applyDirectionAndFont(el) {
         if (hasSidebarLike && hasChatLike) return;
         if (hasSidebarLike) return;
         // DeepSeek: layout has "New chat" + chat area but no aside/nav - skip dir on these
-        const text = (el.innerText || el.textContent || "").slice(0, 500);
-        const hasNewChat = /new\s*chat/i.test(text) || /چت\s*جدید/i.test(text);
-        const hasDeepSeekLayout = hasNewChat && (el.querySelector("textarea, .ds-message, [class*='ds-scroll-area']") || el.childElementCount >= 2);
-        if (hasDeepSeekLayout) return;
+        // Structure first: reading the text of every element is the expensive part.
+        if (el.querySelector("textarea, .ds-message, [class*='ds-scroll-area']") || el.childElementCount >= 2) {
+          const text = (el.textContent || "").slice(0, 500);
+          if (/new\s*chat/i.test(text) || /چت\s*جدید/i.test(text)) return;
+        }
       }
     }
     
@@ -1734,13 +1749,7 @@ function applyDirectionAndFont(el) {
         }
       }
       
-      if (chatContainer && !chatContainer.contains(el)) {
-        // Skip if not in Chat section (but allow input boxes in Chat)
-        const isInput = el.tagName === "TEXTAREA" || el.getAttribute("contenteditable") === "true";
-        if (!isInput) return;
-        // For input boxes, check if they're in Chat section
-        if (chatContainer && !chatContainer.contains(el)) return;
-      }
+      if (chatContainer && !chatContainer.contains(el)) return;
     }
     
     const effectiveMode = getEffectiveMode();
@@ -1765,7 +1774,8 @@ function applyDirectionAndFont(el) {
     // el.value is still used for inputs (textContent doesn't reflect a typed
     // value), though input-like elements already return earlier.
     const text = el.value !== undefined ? el.value : textWithoutMath(el);
-    if (!text?.trim()) return;
+    // <li> and a few other elements have a numeric `value`; they are left to the list and child passes.
+    if (typeof text !== "string" || !text.trim()) return;
 
     // A wrapper that holds (almost) only a code block is part of the code viewer, not message text:
     // Persian comments inside must not turn the whole viewer (scrollbar, alignment) right-to-left.
@@ -1934,12 +1944,16 @@ function applyDirectionAndFont(el) {
     // The text block that holds them already carries the direction; only the font is set here.
     // The same for any inline part of a text block that has a direction: an isolated "4. Cline — "
     // would sit as one left-to-right piece next to the Persian text, with the number in the middle.
-    // List items are left out: an English item of a Persian list keeps its own direction through its span.
+    // In a list item only a span that is the whole item keeps its own direction (an English item of a Persian
+    // list). One part of a line gets the font only: an isolated "Rollback " loses its space to the next word.
     // A formula wrapper (Gemini's span.math-inline) keeps its own left-to-right direction: a site rule can make
     // the katex inside inherit, and it would then draw H₂O as O₂H.
     const textBlock = INLINE_TAGS.has(el.tagName) && !el.matches(MATH_SELECTOR) && el.parentElement &&
       el.parentElement.closest(INLINE_OWNER_SELECTOR);
-    if (el.hasAttribute("data-d-stream-word") || (textBlock && textBlock.dataset.rtlyDir !== undefined)) {
+    const linePart = INLINE_TAGS.has(el.tagName) && !el.matches(MATH_SELECTOR) && el.parentElement?.tagName === "LI" &&
+      Array.from(el.parentElement.childNodes).some((s) => s !== el &&
+        (s.nodeType === 3 ? s.nodeValue.trim() !== "" : INLINE_TAGS.has(s.tagName)));
+    if (el.hasAttribute("data-d-stream-word") || linePart || (textBlock && textBlock.dataset.rtlyDir !== undefined)) {
       if (el.dataset.rtlyDir !== undefined) {
         if (!releaseOwnedDir(el)) el.removeAttribute("dir");
         ["direction", "text-align", "text-align-last", "unicode-bidi"].forEach((p) => releaseOwnedStyle(el, p));
@@ -1967,18 +1981,6 @@ function applyDirectionAndFont(el) {
       // A block whose lines are in different languages (separate lines of one paragraph) lets each line
       // pick its own direction; every other block keeps the direction decided here.
       if (dir === "rtl") setOwnedStyle(el, "unicode-bidi", hasLtrLine(text) && canUsePlaintext(el) ? "plaintext" : "isolate");
-      if (siteKey === "gemini.google.com") {
-        requestAnimationFrame(() => {
-          if (rtlyStopped) return;
-          try {
-            const computedDir = getComputedStyle(el).direction;
-            if (computedDir !== dir) {
-              setOwnedStyle(el, "direction", dir);
-              setOwnedStyle(el, "text-align", "start");
-            }
-          } catch (e) {}
-        });
-      }
     }
     
     // Apply font for full or font_only
@@ -2155,7 +2157,7 @@ async function bootstrap() {
         if (rtlyActive && !rtlyStopped) injectFonts();
       }
       if (changes.fontScale) {
-        SETTINGS.fontScale = Number(changes.fontScale.newValue) || 100;
+        SETTINGS.fontScale = clampFontScale(changes.fontScale.newValue);
         applyGlobalFontScale(); // no-op unless RTLY is active on this site
         bustCaches();
       }
@@ -2165,7 +2167,7 @@ async function bootstrap() {
       if (changes.siteSettings) {
         const next = changes.siteSettings.newValue;
         const stillEnabled = !next || typeof next !== "object" || next[canonicalSite] !== false;
-        if (!stillEnabled && rtlyActive && !rtlyStopped) deactivateRTLY();
+        if (!stillEnabled) { if (rtlyActive) deactivateRTLY(); else rtlyStopped = true; }
       }
       if (changes.siteModes && changes.siteModes.newValue) {
         // Compute the effective mode for THIS site before and after the
@@ -2190,7 +2192,7 @@ async function bootstrap() {
     });
   }
   const enabled = await isSiteEnabled(canonicalSite);
-  if (!enabled) {
+  if (!enabled || rtlyStopped) {
     log("Site disabled via settings, exiting");
     return;
   }
@@ -2636,9 +2638,8 @@ function setupMenuProtection() {
         const hasNavSidebar = el.querySelector?.("aside, nav, [class*='sidebar' i]");
         const hasChatArea = el.querySelector?.("main, [role='main'], article, [role='article'], textarea, .ds-message");
         if (hasNavSidebar && hasChatArea) return true;
-        const txt = (el.innerText || el.textContent || "").slice(0, 400);
-        if (/new\s*chat/i.test(txt) && hasChatArea && el.childElementCount >= 2) return true;
-        return false;
+        if (!hasChatArea || el.childElementCount < 2) return false;
+        return /new\s*chat/i.test((el.textContent || "").slice(0, 400));
       };
       const targets = [
         document.body,
@@ -2984,7 +2985,7 @@ function setupResponses(cfg) {
     "user-query, user-query-content, model-response, model-response-text";
 
   // Gemini processing - optimized for performance (avoid input lag, reduce during streaming)
-  const processGemini = () => {
+  function* geminiPass() {
     try {
       // The composer keeps focus after a message is sent, so responses must still be processed
       // while it is focused. Only the focused composer itself is left alone (no work while typing).
@@ -3017,28 +3018,29 @@ function setupResponses(cfg) {
       });
 
       // Process response selectors first
-      [...selectors, ...fallback].forEach((sel) => {
+      for (const sel of [...selectors, ...fallback]) {
         try {
-          const elements = document.querySelectorAll(sel);
-          elements.forEach((el) => {
-            if (isInSidebarOrMenu(el)) return;
+          for (const el of document.querySelectorAll(sel)) {
+            yield;
+            if (isInSidebarOrMenu(el)) continue;
             applyDirectionAndFont(el);
             const children = el.querySelectorAll(GEMINI_TEXT_SELECTOR);
             let childCount = 0;
             const maxChildren = 15;
-            children.forEach((childEl) => {
-              if (childCount >= maxChildren) return;
-              if (isInSidebarOrMenu(childEl)) return;
-              if (childEl.closest("code, pre")) return;
+            for (const childEl of children) {
+              if (childCount >= maxChildren) break;
+              yield;
+              if (childEl.closest("code, pre")) continue;
+              if (isInSidebarOrMenu(childEl)) continue;
               const childTxt = childEl.textContent || "";
               if (childTxt && childTxt.trim().length >= 2) {
                 applyDirectionAndFont(childEl);
                 childCount++;
               }
-            });
-          });
+            }
+          }
         } catch (e) { /* Ignore errors */ }
-      });
+      }
 
       // Broad scan, scoped to text-bearing tags only (no longer "*").
       const textElements = mainContainer.querySelectorAll(GEMINI_TEXT_SELECTOR);
@@ -3046,6 +3048,7 @@ function setupResponses(cfg) {
       const maxProcess = 150;
 
       for (let i = 0; i < textElements.length && processedCount < maxProcess; i++) {
+        yield;
         const el = textElements[i];
 
         // Sidebar check (cached, so cheap after first call)
@@ -3092,6 +3095,7 @@ function setupResponses(cfg) {
       let messageCount = 0;
       const maxMessages = 30;
       for (let i = 0; i < messageElements.length && messageCount < maxMessages; i++) {
+        yield;
         const el = messageElements[i];
         if (isInSidebarOrMenu(el)) continue;
         const txt = el.textContent || "";
@@ -3115,7 +3119,36 @@ function setupResponses(cfg) {
     }
   };
 
+  let geminiSteps = null;
+  let geminiTimer = 0;
+  registerTeardown(() => clearTimeout(geminiTimer));
+  // Runs the pass in 8 ms pieces; a newer pass replaces an unfinished one.
+  const runGemini = () => {
+    if (rtlyStopped || !geminiSteps) return;
+    const start = Date.now();
+    while (!geminiSteps.next().done) {
+      if (Date.now() - start >= 8) { geminiTimer = setTimeout(runGemini, 0); return; }
+    }
+    geminiSteps = null;
+  };
+  const processGemini = () => {
+    clearTimeout(geminiTimer);
+    geminiSteps = geminiPass();
+    runGemini();
+  };
+
   let responseProcessCount = 0;
+  let sliceHandle = null;
+  const unfinished = new WeakSet(); // containers whose descendants were not all processed yet
+  registerTeardown(() => {
+    if (!sliceHandle) return;
+    if (sliceHandle.idle !== undefined && typeof cancelIdleCallback !== "undefined") cancelIdleCallback(sliceHandle.idle);
+    if (sliceHandle.timer !== undefined) clearTimeout(sliceHandle.timer);
+  });
+  // A change inside an editor or a code block needs no response pass.
+  const onlyTypingOrCode = (records) => records.every((r) => r.type === "characterData" &&
+    !!r.target.parentElement?.closest('pre, code, textarea, [contenteditable="true"], [contenteditable=""]'));
+  const RESPONSE_CHANGES = { childList: true, subtree: true, characterData: true };
   // v1.9.27: generation token for the time-sliced response pass. Each process()
   // bumps it; any in-flight slice from an older pass sees the mismatch and bails,
   // so passes never stack.
@@ -3178,7 +3211,8 @@ function setupResponses(cfg) {
         });
       }
 
-      const processOneContainer = (el) => {
+      // Returns the work left on a container: its descendants are processed in slices.
+      const startContainer = (el) => {
         if (seenContainers.has(el)) return;
         seenContainers.add(el);
         // Skip sidebar, navigation, and menu areas
@@ -3191,6 +3225,7 @@ function setupResponses(cfg) {
         // first-time container still descends. If stable, skip re-walking the
         // entire subtree.
         const stableBefore =
+          !unfinished.has(el) &&
           el.dataset.rtlyProcessed === "1" &&
           el.dataset.rtlyTc !== undefined &&
           fp(el.textContent) === el.dataset.rtlyTc;
@@ -3206,13 +3241,13 @@ function setupResponses(cfg) {
         // every pass was the bulk of the work on a code-heavy thread (the freeze
         // in the screenshot). `code, pre` are dropped from the selector AND any
         // node inside one is skipped, so an entire code block costs ~nothing.
-        el.querySelectorAll(
-          "p, div, span, li, article, section, h1, h2, h3, h4, h5, h6"
-        ).forEach((childEl) => {
-          if (isInSidebarOrMenu(childEl)) return;
-          if (childEl.closest("pre, code")) return;
-          applyDirectionAndFont(childEl);
-        });
+        unfinished.add(el);
+        const nodes = el.querySelectorAll("p, div, span, li, article, section, h1, h2, h3, h4, h5, h6");
+        return { el, nodes, next: 0 };
+      };
+
+      const finishContainer = (el) => {
+        unfinished.delete(el);
         if (LIST_DIRECTION_SITES.has(siteKey)) syncListDirection(el);
         syncHeadingDirection(el);
         syncTableDirection(el);
@@ -3299,27 +3334,29 @@ function setupResponses(cfg) {
       // responsePassGen, so an in-flight slice from a superseded pass bails.
       const myGen = ++responsePassGen;
       let idx = 0;
-      let sliceHandle = null;
-      registerTeardown(() => {
-        if (!sliceHandle) return;
-        if (sliceHandle.idle !== undefined && typeof cancelIdleCallback !== "undefined") cancelIdleCallback(sliceHandle.idle);
-        if (sliceHandle.timer !== undefined) clearTimeout(sliceHandle.timer);
-      });
+      let job = null;
       const SLICE_MS = 8;
       const now = () => (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
       const runSlice = () => {
         if (rtlyStopped || myGen !== responsePassGen) return; // switched off, or superseded by a newer pass
         try {
           const start = now();
-          while (idx < containerEls.length) {
-            processOneContainer(containerEls[idx++]);
+          while (job || idx < containerEls.length) {
+            if (!job) job = startContainer(containerEls[idx++]);
+            while (job && job.next < job.nodes.length) {
+              const childEl = job.nodes[job.next++];
+              // Code holds thousands of token spans; the cheap test goes first.
+              if (!childEl.closest("pre, code") && !isInSidebarOrMenu(childEl)) applyDirectionAndFont(childEl);
+              if (now() - start >= SLICE_MS) break;
+            }
+            if (job && job.next >= job.nodes.length) { finishContainer(job.el); job = null; }
             if (now() - start >= SLICE_MS) break;
           }
         } catch (e) {
           log("process slice error", e);
         }
         if (rtlyStopped) return;
-        if (idx < containerEls.length) {
+        if (job || idx < containerEls.length) {
           if (typeof requestIdleCallback !== "undefined") sliceHandle = { idle: requestIdleCallback(runSlice, { timeout: 200 }) };
           else sliceHandle = { timer: setTimeout(runSlice, 0) };
         } else {
@@ -3358,9 +3395,9 @@ function setupResponses(cfg) {
     };
     setTimeout(runProcess, 300);
     setTimeout(runProcess, 1500);
-    const debouncedProcess = debounce(runProcess, 800);
-    const mo = trackObserver(new MutationObserver(() => debouncedProcess()));
-    mo.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    const debouncedProcess = debounce(runProcess, 800, 1500);
+    const mo = trackObserver(new MutationObserver((records) => { if (!onlyTypingOrCode(records)) debouncedProcess(); }));
+    mo.observe(document.body || document.documentElement, RESPONSE_CHANGES);
     window.addEventListener("scroll", throttle(runProcess, 1500), { passive: true });
     document.addEventListener("focusout", debounce(runProcess, 500), true);
     onNavigation(debounce(() => setTimeout(runProcess, 500), 500));
@@ -3391,13 +3428,13 @@ function setupResponses(cfg) {
       }
     }
   };
-  const debouncedProcess = debounce(process, 400);
+  const debouncedProcess = debounce(process, 400, 1000);
   const mo = trackObserver(new MutationObserver((records) => {
-    if (rtlyStopped) return;
+    if (rtlyStopped || onlyTypingOrCode(records)) return;
     clearStableMarks(records);
     debouncedProcess();
   }));
-  mo.observe(document.body || document.documentElement, CONFIG.OBSERVER_CONFIG);
+  mo.observe(document.body || document.documentElement, RESPONSE_CHANGES);
   onNavigation(() => setTimeout(process, 100));
 
   // Also process on specific events for sites that need the heuristic FA scan
@@ -3429,7 +3466,7 @@ function setupResponses(cfg) {
         }
       });
     };
-    const processOnMutation = debounce(() => process(), 500);
+    const processOnMutation = debounce(() => process(), 500, 1000);
     const contentObserver = trackObserver(new MutationObserver((mutations) => {
       if (LAYOUT_LTR_SITES.has(siteKey)) {
         mutations.forEach((m) => {
@@ -3467,11 +3504,16 @@ function throttle(fn, wait) {
     setTimeout(() => (inFlight = false), wait);
   };
 }
-function debounce(fn, wait) {
+// maxWait: calls that keep arriving cannot postpone fn longer than this.
+function debounce(fn, wait, maxWait) {
   let t;
+  let first = 0;
   return (...args) => {
+    const now = Date.now();
+    if (!first) first = now;
     clearTimeout(t);
-    t = setTimeout(() => fn(...args), wait);
+    const delay = maxWait ? Math.max(0, Math.min(wait, first + maxWait - now)) : wait;
+    t = setTimeout(() => { first = 0; fn(...args); }, delay);
   };
 }
 

@@ -6,6 +6,22 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-17
+
+### Changed
+
+- Turning a site off applies at once and no longer reloads its tabs.
+- Long answers freeze the page less, and long Claude and Gemini chats are processed much faster.
+
+### Fixed
+
+- Turning NotebookLM on now reloads tabs at its new address.
+- Text that a site changes or keeps adding gets the right direction without waiting.
+- Password fields are left alone.
+- On ChatGPT, list items that mix Persian and English keep the Persian font and the spaces between words.
+- Changing the mode of two sites at the same time keeps both changes.
+- A broken font size setting can no longer make pages very large or very small.
+
 ## [2.1.1] - 2026-11-05
 
 ### Changed
@@ -115,7 +131,8 @@ Versions 1.0 to 1.9.36 were published through the Chrome Web Store before the so
 
 - Direction detection by characters replaced counting words (1.7). Earlier history was not kept.
 
-[Unreleased]: https://github.com/ehsanenaloo/RTLY/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/ehsanenaloo/RTLY/compare/v2.1.2...HEAD
+[2.1.2]: https://github.com/ehsanenaloo/RTLY/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/ehsanenaloo/RTLY/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/ehsanenaloo/RTLY/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/ehsanenaloo/RTLY/releases/tag/v2.0.0

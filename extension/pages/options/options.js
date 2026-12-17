@@ -45,6 +45,20 @@
     });
   }
   // Resolves true when the write persisted, false when it failed. Never rejects.
+  // Only the service worker writes siteModes, so two open pages cannot overwrite each other.
+  function saveSiteMode(site, mode) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ action: "setSiteMode", site, mode }, (response) => {
+          resolve(!chrome.runtime.lastError && response?.success === true);
+        });
+      } catch (e) {
+        console.debug("RTLY: mode message failed", e);
+        resolve(false);
+      }
+    });
+  }
+
   function setStorage(obj) {
     return new Promise((resolve) => {
       if (!chrome?.storage?.local) return resolve(false);
@@ -517,7 +531,7 @@
           const paint = (active) => [...chips.children].forEach((c, i) => c.setAttribute("aria-pressed", String(MODES[i] === active)));
           State.siteModes[site.id] = m;
           paint(m);
-          setStorage({ siteModes: State.siteModes }).then((ok) => {
+          saveSiteMode(site.id, m).then((ok) => {
             if (!ok) {
               if (previous === undefined) delete State.siteModes[site.id]; else State.siteModes[site.id] = previous;
               paint(previous || "full");

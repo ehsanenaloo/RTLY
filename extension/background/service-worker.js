@@ -80,12 +80,12 @@ function applyToggleToSettings(settings, site, value) {
   settings[site] = value;
 }
 
-// Reload every open tab of a site (apex and subdomains). `*://*.example.com/*`
-// does not match the apex domain, so both patterns are queried and unioned.
+// Reload every open tab of a site that was switched on, on all its addresses. `*://*.example.com/*`
+// does not match the apex domain, so both patterns are queried and unioned. Switching off needs no
+// reload: the content script cleans up when the setting changes.
 function reloadSiteTabs(site, fallbackTabId, done) {
-  const ALIASES = { "chatgpt.com": ["chat.openai.com"], "copilot.microsoft.com": ["copilot.com"] };
-  const sites = [site, ...(ALIASES[site] || [])];
-  const patterns = sites.flatMap((s) => [`*://${s}/*`, `*://*.${s}/*`]);
+  const sites = new Set([site, ...Object.keys(HOST_TO_SITE).filter((h) => HOST_TO_SITE[h] === site && !h.startsWith("www."))]);
+  const patterns = [...sites].flatMap((s) => [`*://${s}/*`, `*://*.${s}/*`]);
   const seen = new Set();
   if (fallbackTabId != null) seen.add(fallbackTabId);
   let pending = patterns.length;
@@ -243,14 +243,38 @@ function updateSiteSetting(site, decide, callback) {
   });
 }
 
+const SITE_MODES = ["full", "font_only", "rtl_only"];
+
+// Same queue as the on/off switch: two edits at once must not overwrite each other.
+function updateSiteMode(site, mode, callback) {
+  enqueueToggle((done) => {
+    const finish = () => {
+      done();
+      callback(chrome.runtime.lastError ? chrome.runtime.lastError.message || "storage failed" : null);
+    };
+    chrome.storage.local.get(["siteModes"], (result) => {
+      if (chrome.runtime.lastError) return finish();
+      try {
+        const modes = canonicalizeSettings(result.siteModes || {});
+        modes[site] = mode;
+        chrome.storage.local.set({ siteModes: modes }, finish);
+      } catch (error) {
+        done();
+        callback(error.message || "update failed");
+      }
+    });
+  });
+}
+
 // ── Toggle handlers (context menu + keyboard shortcut) ───────────────
 function toggleSiteForTab(tab) {
   if (!tab?.id) return;
   const site = getSiteFromUrl(tab.url);
   if (!site) return;
   // toggle: false → true, otherwise → false
-  updateSiteSetting(site, (settings) => settings[site] === false, (err) => {
-    if (!err) reloadSiteTabs(site, tab.id);
+  let enabled = false;
+  updateSiteSetting(site, (settings) => (enabled = settings[site] === false), (err) => {
+    if (!err && enabled) reloadSiteTabs(site, tab.id);
   });
 }
 
@@ -271,6 +295,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // an undefined sender.id to fall through, defeating the check.
   if (sender?.id !== chrome.runtime.id) return false;
 
+  if (message?.action === "setSiteMode") {
+    const { site, mode } = message;
+    if (!ALLOWED_SITE_IDS.has(site) || !SITE_MODES.includes(mode)) {
+      sendResponse({ success: false, error: "Invalid mode payload" });
+      return true;
+    }
+    updateSiteMode(site, mode, (err) => sendResponse(err ? { success: false, error: err } : { success: true }));
+    return true;
+  }
   if (message?.action !== "toggleSiteStatus") return false; // unhandled
 
   try {
@@ -288,6 +321,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     updateSiteSetting(site, () => status, (err) => {
       if (err) {
         sendResponse({ success: false, error: err });
+        return;
+      }
+      if (!status) {
+        sendResponse({ success: true, reloadedTabs: 0 });
         return;
       }
       reloadSiteTabs(site, null, (count) => sendResponse({ success: true, reloadedTabs: count }));

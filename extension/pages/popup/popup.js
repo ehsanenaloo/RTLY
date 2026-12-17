@@ -181,6 +181,20 @@
     });
   }
   // Resolves true when the write persisted, false when it failed. Never rejects.
+  // Only the service worker writes siteModes, so two open pages cannot overwrite each other.
+  function saveSiteMode(site, mode) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ action: "setSiteMode", site, mode }, (response) => {
+          resolve(!chrome.runtime.lastError && response?.success === true);
+        });
+      } catch (e) {
+        console.debug("RTLY: mode message failed", e);
+        resolve(false);
+      }
+    });
+  }
+
   function setStorage(obj) {
     return new Promise((resolve) => {
       if (!chrome?.storage?.local) return resolve(false);
@@ -459,7 +473,7 @@
     // the chatgpt alias gap that used to miss open chat.openai.com tabs.
     const previousMode = State.siteModes[siteId];
     State.siteModes[siteId] = mode;
-    setStorage({ siteModes: State.siteModes }).then((ok) => {
+    saveSiteMode(siteId, mode).then((ok) => {
       if (ok) return;
       if (previousMode === undefined) delete State.siteModes[siteId];
       else State.siteModes[siteId] = previousMode;
